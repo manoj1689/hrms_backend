@@ -1,0 +1,24 @@
+fastapi>=0.112.2
+uvicorn>=0.30.6
+pydantic>=2.8.2
+pydantic-settings>=2.10.1
+sqlalchemy>=2.0.32
+psycopg2-binary>=2.9.9
+python-multipart>=0.0.9
+alembic>=1.13.2
+passlib[bcrypt]==1.7.4
+python-jose==3.3.0
+langchain>=1.2.8
+langgraph>=1.0.7
+langchain-mongodb>=0.11.0
+langchain-openai>=1.1.7
+langchain-community>=0.4.1
+langchain-text-splitters>=1.1.0
+email-validator
+
+# AI Tools Dependencies
+openai>=1.109.1
+pymongo>=4.6.1
+PyPDF2>=3.0.1
+PyMuPDF>=1.23.26
+numpy>=1.26.3
