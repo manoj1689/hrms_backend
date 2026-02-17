@@ -28,3 +28,9 @@ class Requirement(Base):
     company = relationship("Company")
     tenant = relationship("Tenant")
     recruiter = relationship("User")
+
+    @property
+    def company_name(self) -> str | None:
+        if self.company:
+            return self.company.name
+        return None

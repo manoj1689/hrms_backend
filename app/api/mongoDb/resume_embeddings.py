@@ -1,8 +1,11 @@
 import re
+import logging
 from bson import ObjectId
 import numpy as np
 from datetime import datetime
 from typing import List
+
+import tiktoken
 
 # LangChain imports
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
@@ -13,6 +16,27 @@ from langchain_core.documents import Document
 
 from app.core.config import settings
 from app.db.mongodb import get_resumes_collection, get_mongo_client
+
+logger = logging.getLogger(__name__)
+
+EMBEDDING_MODEL = "text-embedding-3-large"
+EMBEDDING_COST_PER_1M_TOKENS = 0.13  # $0.13 per 1M tokens
+
+
+def count_embedding_tokens(texts: List[str]) -> int:
+    """Count tokens for embedding texts using tiktoken"""
+    encoding = tiktoken.get_encoding("cl100k_base")
+    return sum(len(encoding.encode(text)) for text in texts)
+
+
+def calculate_embedding_cost(token_count: int) -> dict:
+    """Calculate embedding cost from token count"""
+    cost = (token_count / 1_000_000) * EMBEDDING_COST_PER_1M_TOKENS
+    return {
+        "model": EMBEDDING_MODEL,
+        "total_tokens": token_count,
+        "total_cost_usd": round(cost, 6),
+    }
 
 
 def get_embeddings_model():
@@ -78,17 +102,15 @@ def save_resume_with_embeddings(
 ):
     """
     Save resume with embeddings using LangChain and MongoDB Atlas Vector Search.
-    Prevents duplicate resume uploads for the same candidate and filename.
+    Replaces existing resume if one exists for the same candidate.
     """
     resumes_collection = get_resumes_collection()
 
-    # 1️⃣ Check if resume with the same filename already exists for this candidate
-    existing_resume = resumes_collection.find_one({
-        "filename": filename,
-        "candidateId": candidate_id
-    })
-    if existing_resume:
-        raise ValueError(f"This Resume already exists for this candidate.")
+    # 1️⃣ Delete any existing resume chunks for this candidate (replace, not duplicate)
+    existing_count = resumes_collection.count_documents({"candidateId": candidate_id})
+    if existing_count > 0:
+        resumes_collection.delete_many({"candidateId": candidate_id})
+        logger.info(f"Replaced {existing_count} existing chunks for candidate {candidate_id}")
 
     # 2️⃣ Load and chunk documents using LangChain
     documents = load_documents(file_path)
@@ -127,26 +149,35 @@ def save_resume_with_embeddings_from_text(
     filename: str,
     resume_text: str,
     user_id: str,
-    candidate_id: str
+    candidate_id: str = None,
+    email: str = None,
 ):
     """
-    Save resume with embeddings from text content (for backward compatibility).
-    Used when text is already extracted.
+    Save resume with embeddings from text content.
+    Deduplicates by email (preferred) or candidateId.
     """
     resumes_collection = get_resumes_collection()
 
-    # 1️⃣ Check if resume with the same filename already exists for this candidate
-    existing_resume = resumes_collection.find_one({
-        "filename": filename,
-        "candidateId": candidate_id
-    })
-    if existing_resume:
-        raise ValueError(f"This Resume already exists for this candidate.")
+    # 1️⃣ Check and replace any existing resume chunks (dedup by email or candidateId)
+    was_replaced = False
+    if email:
+        existing_count = resumes_collection.count_documents({"email": email})
+        if existing_count > 0:
+            resumes_collection.delete_many({"email": email})
+            was_replaced = True
+            logger.info(f"Replaced {existing_count} existing chunks for email {email}")
+    elif candidate_id:
+        existing_count = resumes_collection.count_documents({"candidateId": candidate_id})
+        if existing_count > 0:
+            resumes_collection.delete_many({"candidateId": candidate_id})
+            was_replaced = True
+            logger.info(f"Replaced {existing_count} existing chunks for candidate {candidate_id}")
 
-    # 2️⃣ Extract candidate info
+    # 2️⃣ Extract candidate info from text
     candidate_info = extract_name_email(resume_text)
     name = candidate_info.get("name")
-    email = candidate_info.get("email")
+    extracted_email = candidate_info.get("email")
+    final_email = email or extracted_email
 
     # 3️⃣ Create a Document and chunk it
     document = Document(page_content=resume_text, metadata={})
@@ -157,9 +188,9 @@ def save_resume_with_embeddings_from_text(
         chunk.metadata.update({
             "filename": filename,
             "userId": user_id,
-            "candidateId": candidate_id,
+            "candidateId": candidate_id or "",
             "name": name,
-            "email": email,
+            "email": final_email,
             "uploaded_at": datetime.utcnow().isoformat()
         })
 
@@ -168,11 +199,37 @@ def save_resume_with_embeddings_from_text(
     texts = [chunk.page_content for chunk in chunks]
     metadatas = [chunk.metadata for chunk in chunks]
 
+    # Count tokens and calculate cost before embedding
+    token_count = count_embedding_tokens(texts)
+    embedding_usage = calculate_embedding_cost(token_count)
+    embedding_usage["num_chunks"] = len(chunks)
+
+    logger.info(
+        f"Embedding Usage - Model: {EMBEDDING_MODEL}, "
+        f"Chunks: {len(chunks)}, Tokens: {token_count}, "
+        f"Cost: ${embedding_usage['total_cost_usd']}"
+    )
+
     # Add to MongoDB Atlas Vector Store
     ids = vector_store.add_texts(texts=texts, metadatas=metadatas)
 
-    print(f"✅ Saved '{filename}' for candidate {candidate_id} with {len(chunks)} chunks. Name: {name}, Email: {email}")
-    return ids[0] if ids else None
+    logger.info(f"Saved '{filename}' for candidate {candidate_id} with {len(chunks)} chunks. Name: {name}, Email: {email}")
+    embedding_usage["was_replaced"] = was_replaced
+    return ids[0] if ids else None, embedding_usage
+
+
+def update_resume_candidate_id(email: str, candidate_id: str) -> int:
+    """
+    Update candidateId for all resume chunks matching the given email.
+    Called after PostgreSQL candidate creation to link MongoDB chunks.
+    """
+    resumes_collection = get_resumes_collection()
+    result = resumes_collection.update_many(
+        {"email": email},
+        {"$set": {"candidateId": candidate_id}}
+    )
+    logger.info(f"Updated {result.modified_count} chunks for email {email} with candidateId {candidate_id}")
+    return result.modified_count
 
 
 def similarity_search_resumes(query: str, user_id: str = None, k: int = 10):

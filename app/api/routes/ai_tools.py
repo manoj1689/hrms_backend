@@ -5,7 +5,7 @@ from app.models.user import User
 from app.api.deps import get_current_user
 from app.db.deps import get_db
 from app.api.mongoDb.jd_parser import process_jd
-from app.api.mongoDb.resume_embeddings import save_resume_with_embeddings_from_text
+from app.api.mongoDb.resume_embeddings import save_resume_with_embeddings_from_text, update_resume_candidate_id
 from app.services.ai_service import extract_text_with_pymupdf, clean_extracted_text, extract_resume_data
 from app.services.candidate_service import create_or_update_candidate_from_parsed_data
 import logging
@@ -39,9 +39,31 @@ async def upload_resume_and_create_candidate(
 
         # Extract structured data using AI
         logger.info("Parsing resume data with AI")
-        parsed_data = extract_resume_data(cleaned_text)
+        parsed_data, token_usage = extract_resume_data(cleaned_text)
 
-        # Create candidate in database
+        warnings = []
+        resume_id = None
+        embedding_usage = None
+        mongo_error = None
+
+        # Step 1: Save resume to MongoDB with embeddings (first)
+        try:
+            logger.info(f"Saving resume to MongoDB for email: {parsed_data.email}")
+            resume_id, embedding_usage = save_resume_with_embeddings_from_text(
+                filename=file.filename,
+                resume_text=cleaned_text,
+                user_id=str(current_user.id),
+                email=parsed_data.email,
+            )
+            logger.info(f"Resume saved to MongoDB with ID: {resume_id}")
+            if embedding_usage and embedding_usage.get("was_replaced"):
+                warnings.append(f"Replaced existing resume embeddings for {parsed_data.email}")
+        except Exception as e:
+            mongo_error = str(e)
+            logger.error(f"Failed to save resume to MongoDB: {mongo_error}", exc_info=True)
+            warnings.append(f"MongoDB save failed: {mongo_error}")
+
+        # Step 2: Create/update candidate in PostgreSQL
         logger.info("Creating candidate in database")
         success, message, candidate_dict = await create_or_update_candidate_from_parsed_data(
             parsed_data=parsed_data,
@@ -53,29 +75,30 @@ async def upload_resume_and_create_candidate(
         if not success:
             raise HTTPException(status_code=400, detail=message)
 
-        # Save resume to MongoDB with embeddings
+        is_duplicate = candidate_dict.get("is_new") is False
         candidate_id = candidate_dict.get("candidate_id")
-        if candidate_id:
+
+        # Step 3: Update MongoDB chunks with actual candidate_id
+        if candidate_id and not mongo_error:
             try:
-                logger.info(f"Saving resume to MongoDB for candidate {candidate_id}")
-                resume_id = save_resume_with_embeddings_from_text(
-                    filename=file.filename,
-                    resume_text=cleaned_text,
-                    user_id=str(current_user.id),
-                    candidate_id=str(candidate_id)
-                )
-                logger.info(f"Resume saved to MongoDB with ID: {resume_id}")
+                update_resume_candidate_id(parsed_data.email, str(candidate_id))
                 candidate_dict["resume_id"] = resume_id
-            except ValueError as e:
-                # Resume already exists, log but don't fail
-                logger.warning(f"Resume already exists in MongoDB: {str(e)}")
             except Exception as e:
-                # Log error but don't fail the request
-                logger.error(f"Failed to save resume to MongoDB: {str(e)}", exc_info=True)
+                logger.error(f"Failed to update MongoDB candidate_id: {e}", exc_info=True)
+                warnings.append(f"MongoDB candidate_id update failed: {str(e)}")
+
+        if is_duplicate:
+            warnings.append(f"Duplicate email: candidate '{candidate_dict.get('email')}' already existed and was updated")
+
+        # Combine all costs
+        total_cost = token_usage["total_cost_usd"]
+        if embedding_usage:
+            total_cost += embedding_usage["total_cost_usd"]
 
         return {
             "status": "success",
             "message": message,
+            "warnings": warnings if warnings else None,
             "candidate_data": candidate_dict,
             "extracted_data": {
                 "first_name": parsed_data.first_name,
@@ -89,7 +112,12 @@ async def upload_resume_and_create_candidate(
                 "total_exp_years": parsed_data.total_exp_years,
                 "total_exp_months": parsed_data.total_exp_months,
                 "skills": parsed_data.skills,
-            }
+            },
+            "token_usage": {
+                "extraction": token_usage,
+                "embedding": embedding_usage,
+                "total_cost_usd": round(total_cost, 6),
+            },
         }
 
     except HTTPException:

@@ -5,6 +5,7 @@ from app.models.requirement import Requirement
 from app.models.candidate import Candidate
 from app.models.interview import Interview
 from app.models.candidate_requirement_status import CandidateRequirementStatus
+from app.models.bulk_upload_job import BulkUploadJob
 
 __all__ = [
     "Tenant",
@@ -14,4 +15,5 @@ __all__ = [
     "Candidate",
     "Interview",
     "CandidateRequirementStatus",
+    "BulkUploadJob",
 ]

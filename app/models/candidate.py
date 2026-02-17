@@ -49,3 +49,9 @@ class Candidate(Base):
 
     tenant = relationship("Tenant")
     recruiter = relationship("User")
+
+    @property
+    def recruiter_name(self) -> str | None:
+        if self.recruiter:
+            return f"{self.recruiter.first_name or ''} {self.recruiter.last_name or ''}".strip() or None
+        return None

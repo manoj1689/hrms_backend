@@ -10,6 +10,7 @@ from app.api.routes import (
     metrics,
     users,
     ai_tools,
+    bulk_upload,
 )
 
 api_router = APIRouter()
@@ -22,3 +23,4 @@ api_router.include_router(interviews.router, prefix="/interviews", tags=["interv
 api_router.include_router(metrics.router, prefix="/metrics", tags=["metrics"])
 api_router.include_router(users.router, prefix="/users", tags=["users"])
 api_router.include_router(ai_tools.router, prefix="/ai-tools", tags=["AI Tools"])
+api_router.include_router(bulk_upload.router, prefix="/ai-tools", tags=["Bulk Upload"])

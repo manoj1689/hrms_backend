@@ -48,6 +48,7 @@ class CandidateUpdate(CandidateBase):
 class CandidateOut(CandidateBase):
     id: int
     tenant_id: int
+    recruiter_name: str | None = None
 
     class Config:
         from_attributes = True

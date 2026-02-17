@@ -29,6 +29,7 @@ class RequirementUpdate(RequirementBase):
 class RequirementOut(RequirementBase):
     id: int
     tenant_id: int
+    company_name: str | None = None
 
     class Config:
         from_attributes = True

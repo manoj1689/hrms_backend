@@ -40,3 +40,10 @@ class InterviewStatus(str, enum.Enum):
     scheduled = "scheduled"
     completed = "completed"
     cancelled = "cancelled"
+
+
+class BulkUploadStatus(str, enum.Enum):
+    processing = "processing"
+    paused = "paused"
+    completed = "completed"
+    failed = "failed"

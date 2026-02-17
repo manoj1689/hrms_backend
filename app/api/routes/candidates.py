@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 import logging
 
 from app.api.deps import get_current_user
@@ -31,7 +31,7 @@ def list_candidates(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Candidate)
+    query = db.query(Candidate).options(joinedload(Candidate.recruiter))
     if current_user.role != UserRole.super_admin and current_user.tenant_id:
         query = query.filter(Candidate.tenant_id == current_user.tenant_id)
 

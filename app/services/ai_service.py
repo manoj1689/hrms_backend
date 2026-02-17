@@ -56,7 +56,28 @@ def extract_text_with_pymupdf(pdf_bytes: bytes) -> str:
 
 
 # Utility: extract structured data from a PDF using OpenAI
-def extract_resume_data(text: str) -> ParsedResumeData:
+MODEL_PRICING_PER_1M_TOKENS = {
+    "gpt-4o-mini": {"input": 0.15, "output": 0.60},
+    "gpt-4o": {"input": 2.50, "output": 10.00},
+    "gpt-4": {"input": 30.00, "output": 60.00},
+    "gpt-4-turbo": {"input": 10.00, "output": 30.00},
+    "gpt-3.5-turbo": {"input": 0.50, "output": 1.50},
+}
+
+
+def calculate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> dict:
+    """Calculate cost based on model and token usage"""
+    pricing = MODEL_PRICING_PER_1M_TOKENS.get(model, MODEL_PRICING_PER_1M_TOKENS.get("gpt-4o-mini"))
+    input_cost = (prompt_tokens / 1_000_000) * pricing["input"]
+    output_cost = (completion_tokens / 1_000_000) * pricing["output"]
+    return {
+        "input_cost_usd": round(input_cost, 6),
+        "output_cost_usd": round(output_cost, 6),
+        "total_cost_usd": round(input_cost + output_cost, 6),
+    }
+
+
+def extract_resume_data(text: str) -> tuple[ParsedResumeData, dict]:
     prompt = f"""Extract information from the resume below and return a JSON object.
 
 RESUME TEXT:
@@ -171,6 +192,27 @@ Return JSON with this structure:
         )
         content = response.choices[0].message.content.strip()
 
+        # Capture token usage
+        usage = response.usage
+        prompt_tokens = usage.prompt_tokens
+        completion_tokens = usage.completion_tokens
+        total_tokens = usage.total_tokens
+        cost = calculate_cost(settings.openai_model, prompt_tokens, completion_tokens)
+
+        token_usage = {
+            "model": settings.openai_model,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            **cost,
+        }
+
+        logger.info(
+            f"OpenAI Token Usage - Model: {settings.openai_model}, "
+            f"Prompt: {prompt_tokens}, Completion: {completion_tokens}, "
+            f"Total: {total_tokens}, Cost: ${cost['total_cost_usd']}"
+        )
+
         # Log the raw response for debugging
         logger.info(f"OpenAI raw response (first 500 chars): {content[:500]}")
 
@@ -187,9 +229,8 @@ Return JSON with this structure:
         logger.info(f"Education - Qualification: {parsed_data.get('qualification')}, Specialization: {parsed_data.get('specialization')}")
         logger.info(f"Experience - Employer: {parsed_data.get('current_employer')}, Designation: {parsed_data.get('current_designation')}, Years: {parsed_data.get('total_exp_years')}")
 
-        # ✅ Ensure "isGuest" is explicitly False
         parsed_data["isGuest"] = False
-        return ParsedResumeData(**parsed_data)  # Validate via Pydantic
+        return ParsedResumeData(**parsed_data), token_usage
     except Exception as e:
         logger.error("OpenAI API call failed", exc_info=True)
         raise HTTPException(status_code=500, detail=f"OpenAI API failed: {str(e)}")
